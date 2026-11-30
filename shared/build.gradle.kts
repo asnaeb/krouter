@@ -14,7 +14,7 @@ plugins {
 val projectName = "krouter"
 
 group = "io.github.asnaeb"
-version = "1.0.0-alpha12"
+version = "1.0.0-alpha13"
 
 kotlin {
     iosArm64()

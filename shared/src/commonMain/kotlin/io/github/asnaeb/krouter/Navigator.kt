@@ -52,8 +52,6 @@ class Navigator<Destination : NavKey> private constructor(
         metadata: (T) -> Map<String, Any>,
         beforeNavigate: (suspend (T) -> Any?)?
     ) {
-        require(clz !in _destinations) { "Destination ${clz}::class already registered" }
-
         _destinations[clz] = DestinationData(
             clazz = clz,
             beforeNavigate = beforeNavigate,
@@ -149,8 +147,6 @@ class Navigator<Destination : NavKey> private constructor(
             loadingDelay: Duration,
             onBack: MutableList<Destination>.() -> Unit
         ): Navigator<Destination> {
-            require(clz !in instances) { "Navigator for ${clz.simpleName}::class already registered" }
-
             return instances.getOrPut(clz) {
                 Navigator(
                     mutableBackStack = backStack,
