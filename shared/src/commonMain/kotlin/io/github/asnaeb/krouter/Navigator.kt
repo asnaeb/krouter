@@ -1,28 +1,16 @@
 package io.github.asnaeb.krouter
 
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
 import androidx.compose.runtime.snapshots.Snapshot
-import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.NavKey
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlin.also
+import kotlinx.coroutines.*
 import kotlin.reflect.KClass
 import kotlin.time.Duration
 
 class Navigator<Destination : NavKey> private constructor(
-    private val mutableBackStack: MutableList<Destination>,
+    private var mutableBackStack: MutableList<Destination>,
     private val loadingDelay: Duration,
-    private val onBack: MutableList<Destination>.() -> Unit
+    private var onBack: MutableList<Destination>.() -> Unit
 ) {
     private var job: Job? = null
 
@@ -32,18 +20,44 @@ class Navigator<Destination : NavKey> private constructor(
 
     private val _destinations = mutableMapOf<KClass<out Destination>, DestinationData<Destination>>()
 
-    private val loaderData = mutableMapOf<Destination, Any?>()
+    private val loaderData = mutableStateMapOf<Destination, Any?>()
 
-    val destinations = _destinations.values.toList()
+    val destinations get() = _destinations.values.toList()
 
-    val backStack: List<Destination> = mutableBackStack
+    val backStack: List<Destination> get() = mutableBackStack
 
     val loading: List<Destination> field = mutableStateListOf()
 
     val isLoading: Boolean by derivedStateOf { loading.isNotEmpty() }
 
     fun onBack() {
+        job?.cancel()
         onBack.invoke(mutableBackStack)
+        clearLoaderData()
+    }
+
+    private suspend fun <R> withLoadingIndicator(
+        destination: Destination,
+        block: suspend () -> R
+    ): R = coroutineScope {
+        val loadingJob = launch {
+            if (loadingDelay > Duration.ZERO) {
+                delay(loadingDelay)
+            }
+
+            loading += destination
+        }
+
+        try {
+            block()
+        }
+        finally {
+            loadingJob.cancel()
+        }
+    }
+
+    private fun clearLoaderData() {
+        loaderData.keys.retainAll(mutableBackStack.toSet())
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -59,11 +73,28 @@ class Navigator<Destination : NavKey> private constructor(
         ) as DestinationData<Destination>
     }
 
-    internal fun clearLoaderData(destination: Destination) {
-        loaderData.remove(destination)
-    }
-
     internal fun getLoaderData(destination: Destination) = loaderData[destination]
+
+    internal fun hasLoaderData(d: Destination) = d in loaderData
+
+    internal suspend fun ensureLoaded(destination: Destination) {
+        if (destination in loaderData) {
+            return
+        }
+
+        val loader = _destinations[destination::class]?.beforeNavigate ?: return
+
+        try {
+            val result = withLoadingIndicator(destination) { loader(destination) }
+
+            if (destination in mutableBackStack) {
+                loaderData[destination] = result
+            }
+        }
+        finally {
+            loading -= destination
+        }
+    }
 
     fun metadata(destination: Destination): Map<String, Any> {
         return _destinations[destination::class]?.metadata(destination) ?: emptyMap()
@@ -92,41 +123,35 @@ class Navigator<Destination : NavKey> private constructor(
             }
         }
 
-        val newDestinations: Set<Destination> = new.subtract(mutableBackStack.toSet())
+        val oldDestinations = mutableBackStack.toSet()
+        val newDestinations: Set<Destination> = new.subtract(oldDestinations)
 
         job?.cancel()
 
         job = scope.launch {
-            coroutineScope {
-                newDestinations.forEach { destination ->
-                    _destinations[destination::class]?.beforeNavigate?.let { loader ->
-                        launch {
-                            val loadingJob = launch {
-                                if (loadingDelay > Duration.ZERO) {
-                                    delay(loadingDelay)
+            try {
+                coroutineScope {
+                    newDestinations.forEach { destination ->
+                        _destinations[destination::class]?.beforeNavigate?.let { loader ->
+                            launch {
+                                loaderData[destination] = withLoadingIndicator(destination) {
+                                    loader(destination)
                                 }
-
-                                loading += destination
-                            }
-
-                            try {
-                                loaderData[destination] = loader(destination)
-                            }
-                            finally {
-                                loadingJob.cancel()
                             }
                         }
                     }
                 }
-            }
 
-            Snapshot.withMutableSnapshot {
-                mutableBackStack.clear()
-                mutableBackStack.addAll(new)
+                Snapshot.withMutableSnapshot {
+                    mutableBackStack.clear()
+                    mutableBackStack.addAll(new)
+                    clearLoaderData()
+                }
             }
-
-            Snapshot.withMutableSnapshot {
-                newDestinations.forEach(loading::minusAssign)
+            finally {
+                Snapshot.withMutableSnapshot {
+                    newDestinations.forEach(loading::minusAssign)
+                }
             }
         }
     }
@@ -147,13 +172,18 @@ class Navigator<Destination : NavKey> private constructor(
             loadingDelay: Duration,
             onBack: MutableList<Destination>.() -> Unit
         ): Navigator<Destination> {
-            return instances.getOrPut(clz) {
+            val navigator = instances.getOrPut(clz) {
                 Navigator(
                     mutableBackStack = backStack,
                     loadingDelay = loadingDelay,
                     onBack = onBack
                 )
             } as Navigator<Destination>
+
+            navigator.mutableBackStack = backStack
+            navigator.onBack = onBack
+
+            return navigator
         }
 
         inline fun <reified Destination : NavKey> create(

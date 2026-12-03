@@ -1,8 +1,7 @@
 package io.github.asnaeb.krouter
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.key
+import androidx.compose.runtime.LaunchedEffect
 import androidx.navigation3.runtime.EntryProviderScope
 import androidx.navigation3.runtime.NavKey
 import kotlinx.serialization.InternalSerializationApi
@@ -79,11 +78,12 @@ fun <P : NavKey, T : P> DestinationEntry<T>.registerEntry(
             )
         },
         content = { destination: T ->
-            content(destination, navigator.getLoaderData(destination))
-
-            DisposableEffect(destination) {
-                onDispose {
-                    navigator.clearLoaderData(destination)
+            if (beforeNavigate == null || navigator.hasLoaderData(destination)) {
+                content(destination, navigator.getLoaderData(destination))
+            }
+            else {
+                LaunchedEffect(destination) {
+                    navigator.ensureLoaded(destination)
                 }
             }
         }
